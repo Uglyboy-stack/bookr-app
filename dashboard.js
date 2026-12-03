@@ -19,7 +19,39 @@ let showAddForm = false;
   DASH_AVAILABILITY = profile.availability;
   DASH_BOOKINGS = profile.bookings;
   DASH_SUBSCRIPTION = profile.subscription;
+
+  if (DASH_SUBSCRIPTION.active && !DASH_SUBSCRIPTION.paidUntil) {
+    const until = new Date();
+    until.setDate(until.getDate() + 30);
+    DASH_SUBSCRIPTION.paidUntil = until.toISOString();
+    localStorage.setItem(profileKey(email), JSON.stringify({ ...profile, subscription: DASH_SUBSCRIPTION }));
+  }
 })();
+
+// A subscription counts as active only until its paid-up date. Profiles paid
+// before expiry dates existed have no paidUntil and stay active until they renew.
+function isSubscriptionActive(sub) {
+  if (!sub || !sub.active) return false;
+  if (!sub.paidUntil) return true;
+  return new Date(sub.paidUntil).getTime() > Date.now();
+}
+
+const SUBSCRIPTION_DAYS = 30;
+
+// "2027-01-02T…" → "Sat 2 Jan 2027"
+function formatLongDate(iso) {
+  const d = new Date(iso);
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+function subscriptionButtonLabel() {
+  const fee = `₦${DASH_SUBSCRIPTION.monthlyFee.toLocaleString()}`;
+  if (isSubscriptionActive(DASH_SUBSCRIPTION)) return `Add another month — ${fee}`;
+  if (DASH_SUBSCRIPTION.paidUntil) return `Renew — ${fee}`;
+  return `Pay ${fee} now`;
+}
 
 function saveProfileIfNotDemo() {
   if (typeof isDemoAccount === "function" && isDemoAccount()) return;
@@ -106,8 +138,12 @@ nav.addEventListener("click", (e) => {
   if (!btn) return;
   activeTab = btn.dataset.tab;
   showAddForm = false;
-  document.querySelectorAll(".dash-nav-item").forEach((el) => el.classList.remove("active"));
+  document.querySelectorAll(".dash-nav-item").forEach((el) => {
+    el.classList.remove("active");
+    el.removeAttribute("aria-current");
+  });
   btn.classList.add("active");
+  btn.setAttribute("aria-current", "page");
   renderTab();
 });
 
@@ -128,12 +164,18 @@ function renderOverview() {
   const revenue = active.reduce((sum, b) => sum + b.price, 0);
 
   content.innerHTML = `
-    <h1 class="dash-title">Welcome back, ${DASH_PROVIDER.name}</h1>
+    <h1 class="dash-title">Welcome back, ${esc(DASH_PROVIDER.name)}</h1>
     <p class="dash-sub">${
       DASH_SERVICES.length === 0
         ? "Let's get your profile set up — start by adding your services."
         : "Here's what's happening with your bookings."
     }</p>
+
+    ${
+      !(typeof isDemoAccount === "function" && isDemoAccount()) && !isSubscriptionActive(DASH_SUBSCRIPTION)
+        ? `<p class="settings-demo-note">Clients can't see your profile until your subscription is active. <button class="inline-link-btn" id="goToBilling">Go to Billing</button></p>`
+        : ""
+    }
 
     <div class="stat-grid">
       <div class="stat-card">
@@ -149,7 +191,7 @@ function renderOverview() {
         <p class="stat-label">Active services</p>
       </div>
       <div class="stat-card">
-        <p class="stat-value">${DASH_SERVICES.length === 0 && DASH_BOOKINGS.length === 0 ? "New" : "4.9"}</p>
+        <p class="stat-value">${typeof isDemoAccount === "function" && isDemoAccount() ? "4.9" : "New"}</p>
         <p class="stat-label">Average rating</p>
       </div>
     </div>
@@ -163,8 +205,8 @@ function renderOverview() {
                 (b) => `
         <div class="upcoming-row">
           <div>
-            <p class="upcoming-client">${b.client} — ${b.service}</p>
-            <p class="upcoming-meta">${b.day} at ${b.time}</p>
+            <p class="upcoming-client">${esc(b.client)} — ${esc(b.service)}</p>
+            <p class="upcoming-meta">${esc(b.day)} at ${esc(b.time)}</p>
           </div>
           <span class="status-chip ${b.status === "Confirmed" ? "status-confirmed" : "status-pending"}">${b.status}</span>
         </div>
@@ -175,6 +217,9 @@ function renderOverview() {
       }
     </div>
   `;
+
+  const goBtn = document.getElementById("goToBilling");
+  if (goBtn) goBtn.addEventListener("click", () => document.querySelector('[data-tab="billing"]').click());
 }
 
 // ---- Services --------------------------------------------------------------
@@ -216,6 +261,10 @@ function renderServices() {
           <input type="number" id="newServicePrice" placeholder="8000" />
         </div>
         <button class="save-btn" id="saveServiceBtn">Save</button>
+        <label class="quote-toggle" style="grid-column: 1 / -1;">
+          <input type="checkbox" id="newServiceQuoteOnly" />
+          Request only — clients send a request with their preferred date, and you confirm the final price and time. Good for big or custom jobs.
+        </label>
         <p class="settings-status" id="addServiceError" style="grid-column: 1 / -1; margin: 4px 0 0;"></p>
       </div>
     `
@@ -260,7 +309,9 @@ function renderServices() {
 
       const duration = Number(durationRaw) || 30;
       const price = Number(priceRaw);
-      DASH_SERVICES.push({ id: "s" + Date.now(), name, duration, price });
+      const service = { id: "s" + Date.now(), name, duration, price };
+      if (document.getElementById("newServiceQuoteOnly").checked) service.quoteOnly = true;
+      DASH_SERVICES.push(service);
       showAddForm = false;
       saveProfileIfNotDemo();
       renderServices();
@@ -272,8 +323,8 @@ function serviceRowHTML(s) {
   return `
     <div class="service-manage-row">
       <div class="service-manage-info">
-        <p class="service-manage-name">${s.name}</p>
-        <p class="service-manage-detail">${formatDuration(s.duration)} · ₦${s.price.toLocaleString()}</p>
+        <p class="service-manage-name">${esc(s.name)} ${s.quoteOnly ? '<span class="quote-badge">Request only</span>' : ""}</p>
+        <p class="service-manage-detail">${formatDuration(s.duration)} · ${s.quoteOnly ? "from " : ""}₦${s.price.toLocaleString()}</p>
       </div>
       <div class="service-actions">
         <button class="icon-btn danger" data-remove-id="${s.id}">Remove</button>
@@ -297,7 +348,7 @@ function renderAvailability() {
           <div class="avail-slots">
             ${HOURS.map(
               (h) => `
-              <button class="avail-toggle ${DASH_AVAILABILITY[day].includes(h) ? "on" : ""}" data-day="${day}" data-hour="${h}">${h}</button>
+              <button class="avail-toggle ${DASH_AVAILABILITY[day].includes(h) ? "on" : ""}" data-day="${day}" data-hour="${h}" aria-pressed="${DASH_AVAILABILITY[day].includes(h)}" aria-label="${day} ${formatHourLabel(h)}">${h}</button>
             `
             ).join("")}
           </div>
@@ -315,6 +366,7 @@ function renderAvailability() {
     const idx = list.indexOf(hour);
     if (idx === -1) list.push(hour);
     else list.splice(idx, 1);
+    list.sort((a, b) => HOURS.indexOf(a) - HOURS.indexOf(b)); // keep times in day order
     saveProfileIfNotDemo();
     renderAvailability();
   });
@@ -327,7 +379,7 @@ let editingBookingId = null;
 function renderBookings() {
   content.innerHTML = `
     <h1 class="dash-title">Bookings</h1>
-    <p class="dash-sub">All appointments and quote requests. Click Edit to change the day, time, or status.</p>
+    <p class="dash-sub">All appointments and quote requests. Click Edit to change the day, time or status, or to set a quote's final price.</p>
 
     <div class="booking-table-wrap">
     ${
@@ -355,24 +407,61 @@ function renderBookings() {
   attachBookingListeners();
 }
 
+// Date/time helpers for editing bookings (the dashboard doesn't load data.js).
+const DASH_WEEKDAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DASH_MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function dayLabelFromDateKey(dateKey) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const date = new Date(y, m - 1, d);
+  return `${DASH_WEEKDAYS_SHORT[date.getDay()]} ${d} ${DASH_MONTHS_SHORT[m - 1]}`;
+}
+
+function formatHourLabel(hour24) {
+  const [hStr, mStr] = hour24.split(":");
+  let h = parseInt(hStr, 10);
+  const meridiem = h >= 12 ? "PM" : "AM";
+  h = h % 12;
+  if (h === 0) h = 12;
+  return `${h}:${mStr} ${meridiem}`;
+}
+
 function bookingRowHTML(b) {
+  const noteHTML = b.note ? `<p class="upcoming-meta" style="margin-top:4px;">“${esc(b.note)}”</p>` : "";
+
   if (b.id === editingBookingId) {
+    // Bookings made in the client app carry a real date and slot (dateKey/hour24),
+    // so they're edited with a date picker and slot list. That keeps slot-blocking
+    // accurate: the old slot frees up and the new one is taken. Demo bookings
+    // without a real date keep the free-text fields.
+    const whenFields = b.dateKey
+      ? `<input class="edit-input" type="date" id="editDate-${b.id}" value="${esc(b.dateKey)}" aria-label="Date" />
+          <select class="edit-input" id="editHour-${b.id}" aria-label="Time">
+            ${HOURS.map((h) => `<option value="${h}" ${h === b.hour24 ? "selected" : ""}>${formatHourLabel(h)}</option>`).join("")}
+          </select>`
+      : `<input class="edit-input" type="text" id="editDay-${b.id}" value="${esc(b.day)}" aria-label="Day" />
+          <input class="edit-input" type="text" id="editTime-${b.id}" value="${esc(b.time)}" aria-label="Time" />`;
+
     return `
       <tr class="booking-edit-row">
-        <td>${b.client}</td>
-        <td>${b.service}</td>
+        <td>${esc(b.client)}</td>
+        <td>${esc(b.service)}${noteHTML}</td>
         <td>
-          <input class="edit-input" type="text" id="editDay-${b.id}" value="${b.day}" />
-          <input class="edit-input" type="text" id="editTime-${b.id}" value="${b.time}" />
+          ${whenFields}
+          <p class="settings-status settings-status-error" id="editError-${b.id}" role="alert" style="margin:4px 0 0; min-height:0;"></p>
         </td>
         <td>
-          <select class="edit-input" id="editStatus-${b.id}">
+          <select class="edit-input" id="editStatus-${b.id}" aria-label="Status">
             <option value="Confirmed" ${b.status === "Confirmed" ? "selected" : ""}>Confirmed</option>
             <option value="Pending" ${b.status === "Pending" ? "selected" : ""}>Pending</option>
             <option value="Cancelled" ${b.status === "Cancelled" ? "selected" : ""}>Cancelled</option>
           </select>
         </td>
-        <td class="font-mono">₦${b.price.toLocaleString()}</td>
+        <td class="font-mono">${
+          b.type === "quote"
+            ? `<input class="edit-input" type="number" min="1" id="editPrice-${b.id}" value="${b.price}" aria-label="Final price (₦)" />`
+            : `₦${b.price.toLocaleString()}`
+        }</td>
         <td>
           <div class="service-actions">
             <button class="icon-btn" data-save-id="${b.id}">Save</button>
@@ -388,9 +477,9 @@ function bookingRowHTML(b) {
 
   return `
     <tr>
-      <td>${b.client}</td>
-      <td>${b.service}</td>
-      <td>${b.day}, ${b.time}</td>
+      <td>${esc(b.client)}</td>
+      <td>${esc(b.service)}${b.type === "quote" ? ' <span class="quote-badge">Quote</span>' : ""}${noteHTML}</td>
+      <td>${esc(b.day)}, ${esc(b.time)}</td>
       <td><span class="status-chip ${statusClass}">${b.status}</span></td>
       <td class="font-mono">₦${b.price.toLocaleString()}</td>
       <td><button class="icon-btn" data-edit-id="${b.id}">Edit</button></td>
@@ -417,11 +506,45 @@ function attachBookingListeners() {
     btn.addEventListener("click", () => {
       const id = btn.dataset.saveId;
       const booking = DASH_BOOKINGS.find((b) => b.id === id);
-      const day = document.getElementById(`editDay-${id}`).value.trim();
-      const time = document.getElementById(`editTime-${id}`).value.trim();
       const status = document.getElementById(`editStatus-${id}`).value;
-      if (day) booking.day = day;
-      if (time) booking.time = time;
+      const errorEl = document.getElementById(`editError-${id}`);
+
+      if (booking.dateKey) {
+        const dateKey = document.getElementById(`editDate-${id}`).value;
+        const hour24 = document.getElementById(`editHour-${id}`).value;
+        if (!dateKey) {
+          errorEl.textContent = "Pick a date.";
+          return;
+        }
+        const clash =
+          status !== "Cancelled" &&
+          DASH_BOOKINGS.some(
+            (o) => o.id !== id && o.status !== "Cancelled" && o.dateKey === dateKey && o.hour24 === hour24
+          );
+        if (clash) {
+          errorEl.textContent = "Another booking already has that slot.";
+          return;
+        }
+        booking.dateKey = dateKey;
+        booking.hour24 = hour24;
+        booking.day = dayLabelFromDateKey(dateKey);
+        booking.time = formatHourLabel(hour24);
+      } else {
+        const day = document.getElementById(`editDay-${id}`).value.trim();
+        const time = document.getElementById(`editTime-${id}`).value.trim();
+        if (day) booking.day = day;
+        if (time) booking.time = time;
+      }
+
+      if (booking.type === "quote") {
+        const price = Number(document.getElementById(`editPrice-${id}`).value);
+        if (!price || price <= 0) {
+          errorEl.textContent = "Enter the final price for this job.";
+          return;
+        }
+        booking.price = price;
+      }
+
       booking.status = status;
       editingBookingId = null;
       saveProfileIfNotDemo();
@@ -434,6 +557,31 @@ function attachBookingListeners() {
 
 function renderBilling() {
   const sub = DASH_SUBSCRIPTION;
+  const active = isSubscriptionActive(sub);
+  const expired = !active && !!sub.paidUntil;
+  const untilLabel = sub.paidUntil ? formatLongDate(sub.paidUntil) : "";
+  const daysLeft = active && sub.paidUntil ? Math.ceil((new Date(sub.paidUntil).getTime() - Date.now()) / 86400000) : null;
+
+  let chipClass = "status-pending";
+  let chipText = "Not active";
+  if (active && daysLeft !== null && daysLeft <= 5) {
+    chipText = `Ends in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`;
+  } else if (active) {
+    chipClass = "status-confirmed";
+    chipText = "Active";
+  } else if (expired) {
+    chipClass = "status-cancelled";
+    chipText = "Expired";
+  }
+
+  let detail = "Pay your monthly fee to make your profile visible to clients and start taking bookings.";
+  if (active && sub.paidUntil) {
+    detail = `Your profile is visible to clients until <strong>${untilLabel}</strong>. Paying now adds another month on top.`;
+  } else if (active) {
+    detail = "Your subscription is active.";
+  } else if (expired) {
+    detail = `Your subscription ended on <strong>${untilLabel}</strong>, so clients can't see your profile. Renew to start taking bookings again.`;
+  }
 
   content.innerHTML = `
     <h1 class="dash-title">Billing</h1>
@@ -445,23 +593,51 @@ function renderBilling() {
           <p class="billing-plan-name">Bookr Provider Plan</p>
           <p class="billing-plan-price">₦${sub.monthlyFee.toLocaleString()}<span class="billing-per">/month</span></p>
         </div>
-        <span class="status-chip ${sub.active ? "status-confirmed" : "status-pending"}">${sub.active ? "Active" : "Not active"}</span>
+        <span class="status-chip ${chipClass}">${chipText}</span>
       </div>
 
-      ${
-        sub.active
-          ? `<p class="billing-detail">Your subscription is active. Last payment ref: <span class="font-mono">${sub.lastPaymentRef || "—"}</span></p>`
-          : `<p class="billing-detail">Pay your monthly fee to keep your profile visible to clients and accepting bookings.</p>
-             <button class="add-btn" id="paySubscriptionBtn"><span id="subBtnLabel">Pay ₦${sub.monthlyFee.toLocaleString()} now</span></button>`
-      }
+      <p class="billing-detail">${detail}</p>
+      ${sub.lastPaymentRef ? `<p class="billing-detail" style="font-size:13px;">Last payment ref: <span class="font-mono">${esc(sub.lastPaymentRef)}</span></p>` : ""}
+      <button class="add-btn" id="paySubscriptionBtn"><span id="subBtnLabel">${subscriptionButtonLabel()}</span></button>
       <p class="payment-note" id="subPaymentStatus" style="text-align:left; margin-top:16px;">Secure test payment via Paystack. No real charge will be made.</p>
     </div>
   `;
 
+  document.getElementById("paySubscriptionBtn").addEventListener("click", () => paySubscription());
+}
+
+// Confirms the payment with Paystack (via our Netlify function) before
+// switching the subscription on.
+async function handleSubscriptionPaymentSuccess(response) {
   const payBtn = document.getElementById("paySubscriptionBtn");
-  if (payBtn) {
-    payBtn.addEventListener("click", () => paySubscription());
+  const label = document.getElementById("subBtnLabel");
+  const status = document.getElementById("subPaymentStatus");
+
+  label.innerHTML = '<span class="btn-spinner"></span> Verifying payment…';
+  status.textContent = "Confirming your payment — one moment…";
+
+  const expectedKobo = DASH_SUBSCRIPTION.monthlyFee * 100;
+  const result = await verifyPaymentServerSide(response.reference);
+
+  if (!result.verified || result.amount !== expectedKobo || result.currency !== "NGN") {
+    payBtn.disabled = false;
+    payBtn.classList.remove("processing");
+    label.textContent = subscriptionButtonLabel();
+    status.textContent = "We couldn't verify this payment — subscription not activated. Please try again.";
+    status.classList.add("payment-status-error");
+    return;
   }
+
+  const start =
+    isSubscriptionActive(DASH_SUBSCRIPTION) && DASH_SUBSCRIPTION.paidUntil
+      ? new Date(DASH_SUBSCRIPTION.paidUntil)
+      : new Date();
+  start.setDate(start.getDate() + SUBSCRIPTION_DAYS);
+  DASH_SUBSCRIPTION.paidUntil = start.toISOString();
+  DASH_SUBSCRIPTION.active = true;
+  DASH_SUBSCRIPTION.lastPaymentRef = response.reference;
+  saveProfileIfNotDemo();
+  renderBilling();
 }
 
 function paySubscription() {
@@ -483,10 +659,8 @@ function paySubscription() {
     currency: "NGN",
     ref: "bookr_sub_" + Date.now(),
     callback: function (response) {
-      DASH_SUBSCRIPTION.active = true;
-      DASH_SUBSCRIPTION.lastPaymentRef = response.reference;
-      saveProfileIfNotDemo();
-      renderBilling();
+      // Paystack's inline.js rejects an async callback, so hand off to one.
+      handleSubscriptionPaymentSuccess(response);
     },
     onClose: function () {
       const btn = document.getElementById("paySubscriptionBtn");
@@ -496,7 +670,7 @@ function paySubscription() {
         btn.disabled = false;
         btn.classList.remove("processing");
       }
-      if (lbl) lbl.textContent = `Pay ₦${DASH_SUBSCRIPTION.monthlyFee.toLocaleString()} now`;
+      if (lbl) lbl.textContent = subscriptionButtonLabel();
       if (st) {
         st.textContent = "Payment was cancelled — nothing was charged. You can try again anytime.";
         st.classList.add("payment-status-error");
@@ -508,7 +682,7 @@ function paySubscription() {
 
 // ---- Settings ----------------------------------------------------------------
 
-const BOOKR_CATEGORIES = ["Home Services", "Beauty & Grooming", "Tutoring", "Events", "Auto & Repair", "Cleaning", "Fitness & Wellness", "Tech Repairs", "Pet Care"];
+const CATEGORY_OPTIONS = PROVIDER_CATEGORIES;
 
 function renderSettings() {
   const p = DASH_PROVIDER;
@@ -530,7 +704,7 @@ function renderSettings() {
 
       <label class="login-label" for="settingsCategory">Category</label>
       <select class="edit-input" id="settingsCategory">
-        ${BOOKR_CATEGORIES.map((c) => `<option value="${c}" ${p.category === c ? "selected" : ""}>${c}</option>`).join("")}
+        ${CATEGORY_OPTIONS.map((c) => `<option value="${c}" ${p.category === c ? "selected" : ""}>${c}</option>`).join("")}
       </select>
 
       <label class="login-label" for="settingsLocation">Location</label>
@@ -564,8 +738,19 @@ function renderSettings() {
   });
 }
 
+// Escapes text before it goes into innerHTML or an attribute, so a business
+// name, email or note typed by a user can never inject markup into the page.
 function escapeAttr(str) {
-  return String(str).replace(/"/g, "&quot;");
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function esc(str) {
+  return escapeAttr(str);
 }
 
 // ---- Init -----------------------------------------------------------------------

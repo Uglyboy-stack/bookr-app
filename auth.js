@@ -47,6 +47,17 @@ function logOut() {
   window.location.href = "login.html";
 }
 
+// ---- Sign-up category options (from categories.js) -------------------------
+const suCategorySelect = document.getElementById("suCategory");
+if (suCategorySelect && typeof PROVIDER_CATEGORIES !== "undefined") {
+  for (const c of PROVIDER_CATEGORIES) {
+    const option = document.createElement("option");
+    option.value = c;
+    option.textContent = c;
+    suCategorySelect.appendChild(option);
+  }
+}
+
 // ---- Tab switching ----------------------------------------------------------
 
 const tabLogin = document.getElementById("tabLogin");

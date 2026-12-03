@@ -20,8 +20,8 @@
   </header>
 
   <div class="dash-shell">
-    <nav class="dash-nav" id="dashNav">
-      <button class="dash-nav-item active" data-tab="overview">Overview</button>
+    <nav class="dash-nav" id="dashNav" aria-label="Dashboard">
+      <button class="dash-nav-item active" data-tab="overview" aria-current="page">Overview</button>
       <button class="dash-nav-item" data-tab="services">Services</button>
       <button class="dash-nav-item" data-tab="availability">Availability</button>
       <button class="dash-nav-item" data-tab="bookings">Bookings</button>
@@ -34,6 +34,8 @@
 
   <script src="https://js.paystack.co/v1/inline.js"></script>
   <script src="paystack-config.js"></script>
+  <script src="verify-helper.js"></script>
+  <script src="categories.js"></script>
   <script src="auth.js"></script>
   <script>
     // Guard: bounce to login if there's no active session

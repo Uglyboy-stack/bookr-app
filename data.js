@@ -1,4 +1,4 @@
-const CATEGORIES = ["All", "Home Services", "Beauty & Grooming", "Tutoring", "Events", "Auto & Repair", "Cleaning", "Fitness & Wellness", "Tech Repairs", "Pet Care"];
+const CATEGORIES = ["All", ...PROVIDER_CATEGORIES];
 
 // Shared set of bookable hour slots (24-hour "HH:MM" format), matching what
 // providers see and toggle in their own Availability tab.
@@ -372,6 +372,46 @@ function getBookingDays() {
   return days;
 }
 
+// A subscription counts as active only until its paid-up date. Profiles paid
+// before expiry dates existed have no paidUntil and stay active until they renew.
+function isSubscriptionActive(sub) {
+  if (!sub || !sub.active) return false;
+  if (!sub.paidUntil) return true;
+  return new Date(sub.paidUntil).getTime() > Date.now();
+}
+
+// Search across name, category, area and service names. Each word typed must
+// match somewhere; longer words also match on their stem, so "plumber" finds
+// "Plumbing" and "cleaner" finds "Cleaning".
+function providerMatchesQuery(provider, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = [provider.name, provider.category, provider.location, ...(provider.services || []).map((s) => s.name)]
+    .join(" ")
+    .toLowerCase();
+  return q.split(/\s+/).every((word) => {
+    const stem = word.length > 5 ? word.slice(0, word.length - 2) : word;
+    return haystack.includes(word) || haystack.includes(stem);
+  });
+}
+
+function toDateKey(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function hourToMinutes(hour24) {
+  const [h, m] = hour24.split(":").map(Number);
+  return h * 60 + m;
+}
+
+// Turns "2026-12-10" into "Thu 10 Dec". Stored bookings use this instead of
+// "Today"/"Tomorrow", which would be wrong as soon as the day passes.
+function dayLabelFromDateKey(dateKey) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const date = new Date(y, m - 1, d);
+  return `${WEEKDAY_NAMES[date.getDay()].slice(0, 3)} ${d} ${MONTH_NAMES[m - 1]}`;
+}
+
 function formatHourLabel(hour24) {
   const [hStr, mStr] = hour24.split(":");
   let h = parseInt(hStr, 10);
@@ -392,7 +432,14 @@ function getAvailableSlots(provider, dayEntry) {
       .filter(Boolean)
   );
 
-  return openHours
+  // On "Today", hide slots whose start time has already passed.
+  const now = new Date();
+  const isToday = dayEntry.dateKey === toDateKey(now);
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  return [...openHours]
+    .sort((a, b) => HOURS.indexOf(a) - HOURS.indexOf(b))
     .filter((h) => !takenHours.has(h))
+    .filter((h) => !isToday || hourToMinutes(h) > nowMins)
     .map((h) => ({ hour24: h, label: formatHourLabel(h) }));
 }

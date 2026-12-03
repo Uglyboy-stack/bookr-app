@@ -84,8 +84,6 @@ function toggleFavorite(id) {
 // in localStorage. This merges the two so new providers actually show up to
 // clients — but only once genuinely bookable: at least one service listed, and
 // their subscription is active (mirrors the "pay to stay visible" pitch).
-// Locally signed-up providers only get instant-booking services (the signup
-// flow doesn't support quote-only services), which keeps them simple.
 
 function getLocalProviders() {
   const results = [];
@@ -98,10 +96,10 @@ function getLocalProviders() {
 
       const services = profile.services || [];
       const sub = profile.subscription || {};
-      if (!sub.active || services.length === 0) continue;
+      if (!isSubscriptionActive(sub) || services.length === 0) continue;
 
       results.push({
-        id: 100000 + i,
+        id: stableIdFromEmail(key.slice("bookr_profile_".length)), // stable across visits, unlike the old storage index
         email: key.slice("bookr_profile_".length),
         name: profile.provider.name,
         category: profile.provider.category,
@@ -121,8 +119,64 @@ function getLocalProviders() {
   return results;
 }
 
+// Derives a fixed numeric id from a provider's email, so their id (and any
+// client's saved favourite) never changes when other localStorage keys come and go.
+function stableIdFromEmail(email) {
+  let hash = 0;
+  for (let i = 0; i < email.length; i++) {
+    hash = (hash * 31 + email.charCodeAt(i)) >>> 0;
+  }
+  return 100000 + (hash % 900000000);
+}
+
+// ---- Bookings for the seeded demo providers ----------------------------------
+// Seeded providers (data.js) have no stored profile, so their bookings live in
+// one shared store keyed by provider id. Without this, the same slot could be
+// paid for over and over.
+
+const SEEDED_BOOKINGS_KEY = "bookr_seeded_bookings";
+
+function getSeededBookingsMap() {
+  try {
+    return JSON.parse(localStorage.getItem(SEEDED_BOOKINGS_KEY)) || {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveSeededBookingsMap(map) {
+  localStorage.setItem(SEEDED_BOOKINGS_KEY, JSON.stringify(map));
+}
+
+function cancelSeededBooking(providerId, bookingId) {
+  const map = getSeededBookingsMap();
+  const booking = (map[providerId] || []).find((b) => b.id === bookingId);
+  if (!booking) return;
+  booking.status = "Cancelled";
+  saveSeededBookingsMap(map);
+}
+
+// Finds the provider's own copy of a client's booking, so the client sees any
+// cancellation, confirmation or time change the provider made.
+function getLiveProviderBooking(clientBooking) {
+  if (!clientBooking.providerBookingId) return null;
+  let bookings = [];
+  if (clientBooking.providerEmail) {
+    try {
+      const profile = JSON.parse(localStorage.getItem("bookr_profile_" + clientBooking.providerEmail));
+      bookings = (profile && profile.bookings) || [];
+    } catch (e) {
+      return null;
+    }
+  } else if (clientBooking.providerId) {
+    bookings = getSeededBookingsMap()[clientBooking.providerId] || [];
+  }
+  return bookings.find((b) => b.id === clientBooking.providerBookingId) || null;
+}
+
 function getAllProviders() {
-  return [...PROVIDERS, ...getLocalProviders()];
+  const seeded = getSeededBookingsMap();
+  return [...PROVIDERS.map((p) => ({ ...p, bookings: seeded[p.id] || [] })), ...getLocalProviders()];
 }
 
 // ---- Render router ----------------------------------------------------------
@@ -160,7 +214,7 @@ function filterAndSortProviders() {
   const favIds = getFavoriteIds();
   let list = getAllProviders().filter((p) => {
     const matchesCategory = state.category === "All" || p.category === state.category;
-    const matchesQuery = p.name.toLowerCase().includes(state.query.toLowerCase());
+    const matchesQuery = providerMatchesQuery(p, state.query);
     const matchesFavorites = !state.showFavoritesOnly || favIds.includes(p.id);
     return matchesCategory && matchesQuery && matchesFavorites;
   });
@@ -186,7 +240,7 @@ function renderBrowse() {
         <div class="search-box">
           <span aria-hidden="true">${ICON_SEARCH}</span>
           <label for="searchInput" class="sr-only">Search providers</label>
-          <input id="searchInput" type="text" placeholder="Search providers..." value="${escapeAttr(state.query)}" />
+          <input id="searchInput" type="text" placeholder="Search by name, service or area..." value="${escapeAttr(state.query)}" />
         </div>
 
         <label for="sortSelect" class="sr-only">Sort providers</label>
@@ -267,18 +321,20 @@ function providerCardHTML(p) {
     : `<span class="new-provider-badge">New</span>`;
   const favorited = isFavorite(p.id);
   return `
-    <div class="provider-card" data-provider-id="${p.id}" role="button" tabindex="0" aria-label="${escapeAttr(p.name)}, ${p.category}, ${p.location}, ${ratingLabel}, from ₦${p.priceFrom.toLocaleString()}">
-      <div class="provider-banner" aria-hidden="true">
-        <div class="provider-monogram"><span class="icon">${icon}</span></div>
-        ${p.tag ? `<span class="provider-tag">${p.tag}</span>` : ""}
+    <div class="provider-card" data-provider-id="${p.id}">
+      <div class="provider-banner">
+        <div class="provider-monogram" aria-hidden="true"><span class="icon">${icon}</span></div>
+        ${p.tag ? `<span class="provider-tag" aria-hidden="true">${p.tag}</span>` : ""}
         <button class="favorite-btn" data-favorite-id="${p.id}" aria-label="${favorited ? "Remove " + escapeAttr(p.name) + " from saved" : "Save " + escapeAttr(p.name)}" aria-pressed="${favorited}">
           ${favorited ? ICON_HEART_FILLED : ICON_HEART_OUTLINE}
         </button>
       </div>
       <div class="provider-body">
-        <p class="provider-category" aria-hidden="true">${p.category}</p>
-        <h3 class="provider-name font-serif" aria-hidden="true">${p.name}</h3>
-        <div class="provider-location" aria-hidden="true">${ICON_PIN} ${p.location}</div>
+        <p class="provider-category" aria-hidden="true">${esc(p.category)}</p>
+        <h3 class="provider-name font-serif">
+          <button class="provider-open" aria-label="${esc(p.name)}, ${esc(p.category)}, ${esc(p.location)}, ${ratingLabel}, from ₦${p.priceFrom.toLocaleString()}">${esc(p.name)}</button>
+        </h3>
+        <div class="provider-location" aria-hidden="true">${ICON_PIN} ${esc(p.location)}</div>
         <div class="provider-meta" aria-hidden="true">
           <div class="provider-rating">${ratingDisplay}</div>
           <span class="provider-price font-mono">from ₦${p.priceFrom.toLocaleString()}</span>
@@ -304,13 +360,6 @@ function attachProviderCardListeners() {
     card.addEventListener("click", (e) => {
       if (e.target.closest("[data-favorite-id]")) return;
       openProvider();
-    });
-    card.addEventListener("keydown", (e) => {
-      if (e.target.closest("[data-favorite-id]")) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openProvider();
-      }
     });
   });
 
@@ -354,15 +403,15 @@ function renderBooking() {
     <div class="page-narrow">
       <button class="back-btn" id="backBtn">${ICON_CHEVRON_LEFT} Back</button>
 
-      <p class="provider-header-category">${p.category}</p>
+      <p class="provider-header-category">${esc(p.category)}</p>
       <div class="provider-header-top">
-        <h1 class="provider-header-name font-serif">${p.name}</h1>
+        <h1 class="provider-header-name font-serif">${esc(p.name)}</h1>
         <button class="favorite-btn favorite-btn-inline" id="detailFavoriteBtn" aria-label="${isFavorite(p.id) ? "Remove " + escapeAttr(p.name) + " from saved" : "Save " + escapeAttr(p.name)}" aria-pressed="${isFavorite(p.id)}">
           ${isFavorite(p.id) ? ICON_HEART_FILLED : ICON_HEART_OUTLINE}
         </button>
       </div>
       <div class="provider-header-meta">
-        <span>${ICON_PIN} ${p.location}</span>
+        <span>${ICON_PIN} ${esc(p.location)}</span>
         <span>${p.rating ? `<span class="star">★</span> ${p.rating} (${p.reviews})` : `<span class="new-provider-badge">New</span>`}</span>
       </div>
 
@@ -375,7 +424,7 @@ function renderBooking() {
             (s) => `
           <button class="service-row ${s.id === state.selectedService.id ? "selected" : ""}" data-service-id="${s.id}" aria-pressed="${s.id === state.selectedService.id}">
             <div>
-              <p class="service-name">${s.name} ${s.quoteOnly ? '<span class="quote-badge">Request only</span>' : ""}</p>
+              <p class="service-name">${esc(s.name)} ${s.quoteOnly ? '<span class="quote-badge">Request only</span>' : ""}</p>
               <p class="service-duration">${ICON_CLOCK} ${formatDuration(s.duration)}</p>
             </div>
             <span class="service-price">${s.quoteOnly ? "from " : ""}₦${s.price.toLocaleString()}</span>
@@ -427,7 +476,7 @@ function renderInstantBooking(p) {
       ${
         slots.length
           ? slots.map((s) => `<button class="slot-stub ${s.label === state.selectedSlot ? "selected" : ""}" data-slot="${s.label}" data-hour24="${s.hour24}" aria-pressed="${s.label === state.selectedSlot}">${s.label}</button>`).join("")
-          : `<p class="no-slots">No open slots this day — try another, or check back once ${p.name} sets more availability.</p>`
+          : `<p class="no-slots">No open slots this day — try another, or check back once ${esc(p.name)} sets more availability.</p>`
       }
     </div>
 
@@ -453,7 +502,7 @@ function renderQuoteForm() {
   return `
     <div class="quote-panel">
       <h2 class="section-label">Request details</h2>
-      <p class="quote-note">Big jobs like this need a quick conversation first — ${state.selectedProvider.name} will confirm availability, exact pricing, and details before it's booked.</p>
+      <p class="quote-note">Big jobs like this need a quick conversation first — ${esc(state.selectedProvider.name)} will confirm availability, exact pricing, and details before it's booked.</p>
 
       <label class="login-label" for="quoteEmail">Your email</label>
       <input class="edit-input" type="email" id="quoteEmail" placeholder="you@email.com" style="margin-bottom: 16px;" />
@@ -509,6 +558,22 @@ function attachInstantBookingListeners() {
     }
     emailInput.removeAttribute("aria-invalid");
 
+    // Re-read the provider's bookings right before paying, in case this slot
+    // was taken (e.g. in another tab) or its time passed since the page opened.
+    const fresh = getAllProviders().find((x) => x.id === state.selectedProvider.id);
+    const stillOpen =
+      fresh &&
+      getAvailableSlots(fresh, getBookingDays()[state.dayIndex]).some((s) => s.hour24 === state.selectedSlotHour24);
+    if (!stillOpen) {
+      setState({ selectedProvider: fresh || state.selectedProvider, selectedSlot: null, selectedSlotHour24: null });
+      const st = document.getElementById("paymentStatus");
+      if (st) {
+        st.textContent = "Sorry, that time is no longer available. Please pick another.";
+        st.classList.add("payment-status-error");
+      }
+      return;
+    }
+
     payForBooking(email);
   });
 }
@@ -542,6 +607,7 @@ function attachQuoteFormListeners() {
       type: "quote",
       providerName: state.selectedProvider.name,
       providerEmail: state.selectedProvider.email || null,
+      providerId: state.selectedProvider.id,
       providerBookingId: providerBookingId,
       serviceName: state.selectedService.name,
       day: quoteDate,
@@ -563,7 +629,25 @@ function attachQuoteFormListeners() {
 // Only works for real signed-up providers (they have a stored profile); the
 // seeded demo providers in data.js have no localStorage profile to write into.
 function writeBookingToProvider(provider, clientEmail, bookingDetails) {
-  if (!provider.email) return null;
+  if (!provider.email) {
+    // Seeded demo provider: record the booking in the shared seeded store.
+    const map = getSeededBookingsMap();
+    const bookingId = "b" + Date.now();
+    map[provider.id] = map[provider.id] || [];
+    map[provider.id].unshift({
+      id: bookingId,
+      client: clientEmail,
+      service: bookingDetails.serviceName,
+      day: bookingDetails.day,
+      time: bookingDetails.time,
+      dateKey: bookingDetails.dateKey,
+      hour24: bookingDetails.hour24,
+      status: "Confirmed",
+      price: bookingDetails.price,
+    });
+    saveSeededBookingsMap(map);
+    return bookingId;
+  }
 
   const key = "bookr_profile_" + provider.email;
   const raw = localStorage.getItem(key);
@@ -609,7 +693,9 @@ function writeQuoteRequestToProvider(provider, clientEmail, details) {
       client: clientEmail,
       service: details.serviceName,
       day: details.quoteDate,
-      time: details.message ? details.message : "To be confirmed",
+      time: "To be confirmed",
+      note: details.message || "",
+      type: "quote",
       status: "Pending",
       price: details.price,
     });
@@ -638,6 +724,56 @@ function cancelBookingWithProvider(providerEmail, bookingId) {
 // Triggers a real Paystack test-mode popup. On success, moves to the confirmation
 // screen. IMPORTANT: this only proves the popup reported success — a production
 // version must verify the transaction server-side before treating it as paid.
+// Runs after Paystack's popup reports success. The popup alone proves nothing
+// (browser code can be edited), so ask our Netlify function to confirm with
+// Paystack, using the secret key, before saving anything.
+async function handlePaymentSuccess(response, email) {
+  const confirmBtn = document.getElementById("confirmBtn");
+  const label = document.getElementById("confirmBtnLabel");
+  const status = document.getElementById("paymentStatus");
+
+  label.innerHTML = '<span class="btn-spinner"></span> Verifying payment…';
+  status.textContent = "Confirming your payment — one moment…";
+
+  const expectedKobo = state.selectedService.price * 100;
+  const result = await verifyPaymentServerSide(response.reference);
+
+  if (!result.verified || result.amount !== expectedKobo || result.currency !== "NGN") {
+    confirmBtn.disabled = false;
+    confirmBtn.classList.remove("processing");
+    label.textContent = "Pay & confirm booking";
+    status.textContent = "We couldn't verify this payment — nothing was booked. Please try again.";
+    status.classList.add("payment-status-error");
+    return;
+  }
+
+  const activeDay = getBookingDays()[state.dayIndex];
+  const bookingDetails = {
+    serviceName: state.selectedService.name,
+    day: dayLabelFromDateKey(activeDay.dateKey),
+    time: state.selectedSlot,
+    dateKey: activeDay.dateKey,
+    hour24: state.selectedSlotHour24,
+    price: state.selectedService.price,
+  };
+  const providerBookingId = writeBookingToProvider(state.selectedProvider, email, bookingDetails);
+  saveBookingLocally({
+    type: "instant",
+    providerName: state.selectedProvider.name,
+    providerEmail: state.selectedProvider.email || null,
+    providerId: state.selectedProvider.id,
+    providerBookingId: providerBookingId,
+    serviceName: bookingDetails.serviceName,
+    day: bookingDetails.day,
+    time: bookingDetails.time,
+    price: bookingDetails.price,
+    ref: response.reference,
+    bookedAt: new Date().toISOString(),
+    status: "Confirmed",
+  });
+  setState({ view: "confirmed", paymentRef: response.reference, confirmedDay: activeDay.label });
+}
+
 function payForBooking(email) {
   const confirmBtn = document.getElementById("confirmBtn");
   const label = document.getElementById("confirmBtnLabel");
@@ -660,30 +796,8 @@ function payForBooking(email) {
       service: state.selectedService.name,
     },
     callback: function (response) {
-      const activeDay = getBookingDays()[state.dayIndex];
-      const bookingDetails = {
-        serviceName: state.selectedService.name,
-        day: activeDay.label,
-        time: state.selectedSlot,
-        dateKey: activeDay.dateKey,
-        hour24: state.selectedSlotHour24,
-        price: state.selectedService.price,
-      };
-      const providerBookingId = writeBookingToProvider(state.selectedProvider, email, bookingDetails);
-      saveBookingLocally({
-        type: "instant",
-        providerName: state.selectedProvider.name,
-        providerEmail: state.selectedProvider.email || null,
-        providerBookingId: providerBookingId,
-        serviceName: bookingDetails.serviceName,
-        day: bookingDetails.day,
-        time: bookingDetails.time,
-        price: bookingDetails.price,
-        ref: response.reference,
-        bookedAt: new Date().toISOString(),
-        status: "Confirmed",
-      });
-      setState({ view: "confirmed", paymentRef: response.reference, confirmedDay: activeDay.label });
+      // Paystack's inline.js rejects an async callback, so hand off to one.
+      handlePaymentSuccess(response, email);
     },
     onClose: function () {
       const btn = document.getElementById("confirmBtn");
@@ -710,7 +824,7 @@ function renderConfirmed() {
       <div class="confirm-check">${ICON_CHECK}</div>
       <h2 class="confirm-title font-serif">Payment successful</h2>
       <p class="confirm-detail">
-        ${state.selectedService.name} with ${p.name}<br />
+        ${esc(state.selectedService.name)} with ${esc(p.name)}<br />
         ${state.confirmedDay}, ${state.selectedSlot} – ${addDurationToSlot(state.selectedSlot, state.selectedService.duration) || "?"}<br />
         <span style="font-family:'IBM Plex Mono',monospace; font-size:12px; color:var(--mauve);">Ref: ${state.paymentRef || "—"}</span>
       </p>
@@ -742,9 +856,9 @@ function renderQuoteSent() {
       <div class="confirm-check">${ICON_CHECK}</div>
       <h2 class="confirm-title font-serif">Quote requested</h2>
       <p class="confirm-detail">
-        ${state.selectedService.name} with ${p.name}<br />
+        ${esc(state.selectedService.name)} with ${esc(p.name)}<br />
         Preferred date: ${escapeAttr(state.quoteDate || "your preferred date")}<br />
-        ${p.name} will follow up to confirm availability and final pricing.
+        ${esc(p.name)} will follow up to confirm availability and final pricing.
       </p>
       <div class="confirm-actions">
         <button class="btn-secondary-small" id="viewMyBookingsBtn">View my bookings</button>
@@ -806,6 +920,8 @@ function cancelMyBooking(ref) {
 
   if (booking.providerEmail && booking.providerBookingId) {
     cancelBookingWithProvider(booking.providerEmail, booking.providerBookingId);
+  } else if (booking.providerId && booking.providerBookingId) {
+    cancelSeededBooking(booking.providerId, booking.providerBookingId);
   }
   updateLocalBookingStatus(ref, "Cancelled");
   renderMyBookings();
@@ -824,16 +940,23 @@ function renderMyBookings() {
           ? `<div class="my-bookings-list">
               ${bookings
                 .map((b) => {
-                  const status = b.status || "Confirmed";
+                  // Prefer the provider's copy, so their cancellations, confirmations
+                  // and time changes show up here too.
+                  const live = getLiveProviderBooking(b);
+                  const status = (live && live.status) || b.status || "Confirmed";
+                  const day = live && live.day ? live.day : b.day;
+                  const time = live && live.time ? live.time : b.time;
+                  const price = live && live.price ? live.price : b.price;
                   const cancelled = status === "Cancelled";
                   const isQuote = b.type === "quote";
-                  const chipClass = cancelled ? "status-cancelled" : isQuote ? "status-pending" : "status-confirmed";
-                  const chipLabel = cancelled ? "Cancelled" : isQuote ? "Quote requested" : "Paid";
+                  const quoteConfirmed = isQuote && status === "Confirmed";
+                  const chipClass = cancelled ? "status-cancelled" : isQuote && !quoteConfirmed ? "status-pending" : "status-confirmed";
+                  const chipLabel = cancelled ? "Cancelled" : quoteConfirmed ? "Confirmed" : isQuote ? "Quote requested" : "Paid";
                   return `
                 <div class="upcoming-row">
                   <div>
-                    <p class="upcoming-client">${b.serviceName} — ${b.providerName}</p>
-                    <p class="upcoming-meta">${b.day}, ${b.time}${isQuote ? "" : ` · ₦${b.price.toLocaleString()}`}</p>
+                    <p class="upcoming-client">${esc(b.serviceName)} — ${esc(b.providerName)}</p>
+                    <p class="upcoming-meta">${esc(day)}, ${esc(time)}${isQuote && !quoteConfirmed ? "" : ` · ₦${price.toLocaleString()}`}</p>
                   </div>
                   <div style="display:flex; align-items:center; gap:10px;">
                     <span class="status-chip ${chipClass}">${chipLabel}</span>
@@ -864,8 +987,19 @@ function renderMyBookings() {
 
 // ---- Utils ------------------------------------------------------------------------
 
+// Escapes text before it goes into innerHTML or an attribute, so a business
+// name, email or note typed by a user can never inject markup into the page.
 function escapeAttr(str) {
-  return String(str).replace(/"/g, "&quot;");
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function esc(str) {
+  return escapeAttr(str);
 }
 
 function formatDuration(mins) {
@@ -893,6 +1027,12 @@ function addDurationToSlot(slotLabel, durationMins) {
   const suffix = daysPast > 0 ? ` (+${daysPast}d)` : "";
   return `${endHour12}:${String(endMin).padStart(2, "0")} ${endMeridiem}${suffix}`;
 }
+
+// ---- Live refresh of My Bookings (same device, other tabs) ------------------
+window.addEventListener("storage", (e) => {
+  if (state.view !== "my-bookings" || !e.key) return;
+  if (e.key.startsWith("bookr_profile_") || e.key === SEEDED_BOOKINGS_KEY) renderMyBookings();
+});
 
 // ---- Init ---------------------------------------------------------------------------
 

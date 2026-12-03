@@ -271,6 +271,22 @@ h1.hero-title {
   transform: translateY(-3px);
 }
 .provider-card:hover .provider-name { color: var(--rose); }
+.provider-card { position: relative; }
+/* The provider name is the card's real button; its ::after stretches over the
+   whole card so a click anywhere opens it, while the heart sits above it. */
+.provider-open {
+  all: unset;
+  cursor: pointer;
+}
+.provider-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+.provider-open:focus-visible { outline: none; }
+.provider-card:has(.provider-open:focus-visible) { outline: 2px solid var(--rose); outline-offset: 2px; }
+.favorite-btn { z-index: 2; }
 
 .provider-banner {
   height: 128px;
@@ -467,6 +483,16 @@ h1.hero-title {
 }
 
 .quote-panel { margin-top: 4px; }
+.quote-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--mauve);
+  cursor: pointer;
+}
+.quote-toggle input { width: auto; margin-top: 2px; accent-color: var(--rose); }
 .quote-note {
   font-size: 13px;
   line-height: 1.5;
@@ -598,7 +624,8 @@ h1.hero-title {
 }
 .confirm-btn.enabled:hover { background: var(--rose-hover); transform: translateY(-1px); box-shadow: 0 6px 18px rgba(168,50,74,0.4); }
 .confirm-btn:disabled { cursor: not-allowed; }
-.confirm-btn.processing { opacity: 0.85; cursor: wait; }
+.confirm-btn.processing,
+.add-btn.processing { opacity: 0.85; cursor: wait; }
 
 .btn-spinner {
   display: inline-block;

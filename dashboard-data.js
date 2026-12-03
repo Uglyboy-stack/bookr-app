@@ -1,6 +1,7 @@
 let DASH_PROVIDER = {
   name: "Ada's Braids & Weaves",
   category: "Beauty & Grooming",
+  location: "Lekki Phase 1",
 };
 
 let DASH_SERVICES = [
@@ -22,15 +23,25 @@ let DASH_AVAILABILITY = {
   Sunday: [],
 };
 
+// Demo bookings are dated from today, so the demo never looks out of date.
+function demoBookingDate(daysFromToday) {
+  const d = new Date();
+  d.setDate(d.getDate() + daysFromToday);
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return { day: `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]}`, dateKey };
+}
+
 let DASH_BOOKINGS = [
-  { id: "b1", client: "Chiamaka O.", service: "Box Braids (Medium)", day: "Mon, 1 Sep", time: "9:00 AM", status: "Confirmed", price: 15000 },
-  { id: "b2", client: "Funke A.", service: "Silk Press", day: "Mon, 1 Sep", time: "1:00 PM", status: "Confirmed", price: 10000 },
-  { id: "b3", client: "Blessing E.", service: "Wig Install", day: "Tue, 2 Sep", time: "11:00 AM", status: "Pending", price: 8000 },
-  { id: "b4", client: "Ngozi T.", service: "Box Braids (Medium)", day: "Fri, 5 Sep", time: "9:00 AM", status: "Confirmed", price: 15000 },
-  { id: "b5", client: "Ifeoma K.", service: "Silk Press", day: "Sat, 6 Sep", time: "11:00 AM", status: "Pending", price: 10000 },
+  { id: "b1", client: "Chiamaka O.", service: "Box Braids (Medium)", ...demoBookingDate(1), time: "9:00 AM", hour24: "9:00", status: "Confirmed", price: 15000 },
+  { id: "b2", client: "Funke A.", service: "Silk Press", ...demoBookingDate(1), time: "1:00 PM", hour24: "13:00", status: "Confirmed", price: 10000 },
+  { id: "b3", client: "Blessing E.", service: "Wig Install", ...demoBookingDate(2), time: "11:00 AM", hour24: "11:00", status: "Pending", price: 8000 },
+  { id: "b4", client: "Ngozi T.", service: "Box Braids (Medium)", ...demoBookingDate(5), time: "9:00 AM", hour24: "9:00", status: "Confirmed", price: 15000 },
+  { id: "b5", client: "Ifeoma K.", service: "Silk Press", ...demoBookingDate(6), time: "11:00 AM", hour24: "11:00", status: "Pending", price: 10000 },
 ];
 
-// PLACEHOLDER PRICE — swap monthlyFee to the real subscription amount once decided.
+// Provider plan: a flat ₦5,000 a month.
 let DASH_SUBSCRIPTION = {
   active: false,
   monthlyFee: 5000,
